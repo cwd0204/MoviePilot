@@ -2522,6 +2522,18 @@
     "ManualTransferItem": {
       "description": "手动文件转移与整理请求。",
       "properties": {
+        "custom_words": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "本次手动整理使用的自定义识别词，每行一条；填写后优先于下载时保存的识别词并覆盖全局规则，可用 @global 引入全局规则，不会保存到系统配置",
+          "title": "Custom Words"
+        },
         "episode_detail": {
           "anyOf": [
             {
@@ -9542,6 +9554,18 @@
           "additionalProperties": false,
           "description": "media.scrape 的筛选和控制参数。为一个存储项目生成或刷新元数据。仅使用下列已声明字段。",
           "properties": {
+            "custom_words": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "本次影视刮削使用的自定义识别词，每行一条；覆盖全局规则，可用 @global 引入，不会保存到系统配置",
+              "title": "Custom Words"
+            },
             "episode_group": {
               "anyOf": [
                 {

@@ -1698,6 +1698,7 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
             recursive: bool = True,
             audio_files: Optional[list[_SchemaFileItem]] = None,
             media_by_path: Optional[dict[str, MusicInfo]] = None,
+            custom_words: Optional[list[str]] = None,
     ) -> tuple[bool, str]:
         """
         手动刮削媒体信息
@@ -1711,6 +1712,7 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
         :param recursive: 是否递归处理目录内文件
         :param audio_files: 音乐批次已确认成功的音频文件清单
         :param media_by_path: 音乐批次每个音频文件对应的标准身份
+        :param custom_words: 本次影视刮削解析目录和文件名使用的识别词，None 沿用全局规则
         """
         if not fileitem or not fileitem.path or not fileitem.storage:
             return False, "未提供有效的刮削文件路径和存储类型"
@@ -1750,7 +1752,7 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
             return False, "刮削路径不是支持的媒体文件"
 
         if not meta:
-            meta = MetaInfoPath(filepath)
+            meta = MetaInfoPath(filepath, custom_words=custom_words)
         if not mediainfo:
             mediainfo = MediaChain().recognize_by_meta(meta)
         if not isinstance(mediainfo, MediaInfo):
@@ -1767,7 +1769,7 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
         try:
             with self._nfo_refresh_batch():
                 handler(fileitem=fileitem, meta=meta, mediainfo=mediainfo, init_folder=init_folder,
-                        parent=parent, overwrite=overwrite, recursive=recursive)
+                        parent=parent, overwrite=overwrite, recursive=recursive, custom_words=custom_words)
         except OSError as error:
             logger.warning(f"{filepath} 刮削失败：{error}")
             return False, str(error)
@@ -2920,6 +2922,7 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
             parent: Optional[_SchemaFileItem],
             overwrite: bool,
             recursive: bool,
+            custom_words: Optional[list[str]] = None,
     ) -> None:
         """
         处理电影刮削
@@ -2951,6 +2954,7 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
                 init_folder=init_folder,
                 overwrite=overwrite,
                 recursive=recursive,
+                custom_words=custom_words,
             )
 
     def _handle_movie_directory(
@@ -2961,6 +2965,7 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
             init_folder: bool,
             overwrite: bool,
             recursive: bool,
+            custom_words: Optional[list[str]] = None,
     ) -> None:
         """
         处理电影目录刮削
@@ -2978,6 +2983,7 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
                     init_folder=False,
                     parent=fileitem,
                     overwrite=overwrite,
+                    custom_words=custom_words,
                 )
                 if not success:
                     raise OSError(message)
@@ -3009,6 +3015,7 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
             parent: Optional[_SchemaFileItem],
             overwrite: bool,
             recursive: bool,
+            custom_words: Optional[list[str]] = None,
     ) -> None:
         """
         处理电视剧刮削
@@ -3025,6 +3032,7 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
                 mediainfo=mediainfo,
                 parent=parent,
                 overwrite=overwrite,
+                custom_words=custom_words,
             )
         else:
             # 电视剧目录：递归处理并初始化目录
@@ -3037,6 +3045,7 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
                 parent=parent,
                 overwrite=overwrite,
                 recursive=recursive,
+                custom_words=custom_words,
             )
 
     def _handle_tv_episode_file(
@@ -3046,11 +3055,12 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
             mediainfo: MediaInfo,
             parent: Optional[_SchemaFileItem],
             overwrite: bool,
+            custom_words: Optional[list[str]] = None,
     ) -> None:
         """
         重新识别电视剧集文件并生成 NFO 和图片，保留有效的第零集。
         """
-        file_meta = MetaInfoPath(filepath)
+        file_meta = MetaInfoPath(filepath, custom_words=custom_words)
         if file_meta.begin_episode is None:
             logger.warn(f"{filepath.name} 无法识别文件集数！")
             return
@@ -3102,6 +3112,7 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
             parent: Optional[_SchemaFileItem],
             overwrite: bool,
             recursive: bool,
+            custom_words: Optional[list[str]] = None,
     ) -> None:
         """
         处理电视剧目录刮削
@@ -3114,7 +3125,7 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
                 if (
                         file.type == "dir"
                         and file.name not in self.runtime_config.season_zero_names
-                        and MetaInfo(file.name or "").begin_season is None
+                        and MetaInfo(file.name or "", custom_words=custom_words).begin_season is None
                 ):
                     # 电视剧不处理非季子目录
                     continue
@@ -3124,6 +3135,7 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
                     parent=fileitem if file.type == "file" else None,
                     init_folder=True if file.type == "dir" else False,
                     overwrite=overwrite,
+                    custom_words=custom_words,
                 )
                 if not success:
                     raise OSError(message)
@@ -3136,6 +3148,7 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
                 mediainfo=mediainfo,
                 parent=parent,
                 overwrite=overwrite,
+                custom_words=custom_words,
             )
 
     def _initialize_tv_directory_metadata(
@@ -3146,11 +3159,12 @@ class ScrapingChain(ChainBase, ConfigReloadMixin, metaclass=Singleton):
             mediainfo: MediaInfo,
             parent: Optional[_SchemaFileItem],
             overwrite: bool,
+            custom_words: Optional[list[str]] = None,
     ) -> None:
         """
         初始化电视剧目录元数据（识别季号并刮削）
         """
-        season_meta = MetaInfo(filepath.name)
+        season_meta = MetaInfo(filepath.name, custom_words=custom_words)
 
         # 特殊季目录处理（Specials/SPs）
         if filepath.name in self.runtime_config.season_zero_names:

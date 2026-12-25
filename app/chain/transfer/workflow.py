@@ -705,6 +705,7 @@ class TransferWorkflowOwner(_TransferOwnerBase):
         music_track_match: Literal["strict", "ignore_duration", "sequential"] = "strict",
         music_target_path: Optional[Path] = None,
         incomplete_files: Optional[list[str]] = None,
+        custom_words: Optional[list[str]] = None,
     ) -> Tuple[bool, Union[str, dict[str, Any]]]:
         """
         执行一个复杂目录的整理操作
@@ -745,6 +746,7 @@ class TransferWorkflowOwner(_TransferOwnerBase):
         :param music_target_path: 本次音乐最终目录，冻结后用于预览及恢复执行
         :param incomplete_files: 下载器报告尚未下载完成的文件，相对 ``fileitem``（任务内容路径），整理时跳过；由下载器
             整理轮询对只选中部分文件的任务经 ``_execute_transfer`` 提供，公开的 ``do_transfer`` 不接收此参数
+        :param custom_words: 手动整理本次使用的识别词，优先于下载历史快照；公开的 ``do_transfer`` 不接收此参数
         返回：成功标识，错误信息
         """
         if not media_enabled(mtype) or not media_enabled(getattr(mediainfo, "type", None)):
@@ -812,6 +814,7 @@ class TransferWorkflowOwner(_TransferOwnerBase):
             fileitem=fileitem,
             sync_music_covers=not manual and selected_fileitems is None,
             reported_incomplete=_incomplete_matcher(incomplete_files, fileitem),
+            custom_words=custom_words,
         )
 
         try:
@@ -1059,7 +1062,7 @@ class TransferWorkflowOwner(_TransferOwnerBase):
 
                 # 自动整理按 app/application/history/ 的统一判定去重（失败记录放行重试、
                 # 成功但源文件已变化放行交 overwrite_mode 决断）；手动整理可清理失败记录，
-                # 或按用户确认清理成功记录；手动显式指定媒体身份时，先解除旧失败任务再重新规划。
+                # 或按用户确认清理成功记录；手动指定媒体身份或本次识别词时，先解除旧失败任务再重新规划。
                 if (
                     not force or reorganize or (manual and (media_source is not None or media_id is not None))
                 ) and not preview:
@@ -1073,7 +1076,7 @@ class TransferWorkflowOwner(_TransferOwnerBase):
                     if transferd:
                         should_reorganize = manual and (reorganize or not transferd.status)
                         if should_reorganize:
-                            if not reorganize and not (media_source is not None or media_id is not None):
+                            if not reorganize and not candidate_planner.requires_replan(file_item, media_source, media_id):
                                 durable_retry = self._request_durable_transfer_retry(
                                     transferd,
                                     requested_by="manual_reorganize",

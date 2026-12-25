@@ -18,6 +18,7 @@ from app.chain.media import MediaChain
 from app.chain.transfer.contract import _TransferOwnerBase
 from app.domain.context import MediaInfo, MusicAlbumInfo, MusicInfo
 from app.domain.meta.metabase import MetaBase
+from app.domain.meta.words import parse_request_custom_words
 from app.foundation import size as size_tools
 from app.runtime.log import logger
 from app.runtime.loop import main_loop_registry
@@ -33,6 +34,9 @@ from app.schemas.types import (
     MessageType,
     NotificationChannel,
 )
+
+# 只由内部整理入口接收的单次手动选项，公开的 do_transfer 签名保持不变。
+_INTERNAL_TRANSFER_OPTIONS = frozenset({"music_track_match", "music_target_path", "custom_words"})
 
 
 def _manual_music_options_error(
@@ -130,7 +134,7 @@ class TransferHistoryOwner(_TransferOwnerBase):
         """
         with use_music_cue(music_cue_enable):
             if (selected_fileitems is not None or report_results or skip_success
-                    or "music_track_match" in transfer_kwargs or "music_target_path" in transfer_kwargs):
+                    or not _INTERNAL_TRANSFER_OPTIONS.isdisjoint(transfer_kwargs)):
                 return cast(
                     Tuple[bool, Union[str, dict[str, Any]]],
                     self._execute_transfer(
@@ -271,6 +275,7 @@ class TransferHistoryOwner(_TransferOwnerBase):
             music_cue_enable: Optional[bool] = None,
             music_track_match: Literal["strict", "ignore_duration", "sequential"] = "strict",
             music_target_path: Optional[Path] = None,
+            custom_words: Optional[str] = None,
     ) -> Tuple[bool, Union[str, dict[str, Any]]]:
         """
         手动整理，支持复杂条件，带进度显示
@@ -307,6 +312,7 @@ class TransferHistoryOwner(_TransferOwnerBase):
         :param music_cue_enable: 本次是否识别 CUE，空值继承系统设置，不修改全局开关
         :param music_track_match: 本次手选专辑的曲目对齐方式，默认严格校验
         :param music_target_path: 本次音乐最终目录，仅应用文件名模板
+        :param custom_words: 本次识别词，每行一条；优先于下载快照并覆盖全局规则，空白沿用原有来源
         """
         logger.info(f"手动整理：{fileitem.path} ...")
         options_error = _manual_music_options_error(
@@ -356,6 +362,8 @@ class TransferHistoryOwner(_TransferOwnerBase):
             transfer_kwargs["music_track_match"] = music_track_match
         if music_target_path is not None:
             transfer_kwargs["music_target_path"] = music_target_path
+        if request_words := parse_request_custom_words(custom_words):
+            transfer_kwargs["custom_words"] = request_words
         if media_source and media_id:
             # 有输入媒体ID时预先识别，音乐与影视统一走 recognize_media 按类型分发
             mediainfo = _recognize_manual_media(

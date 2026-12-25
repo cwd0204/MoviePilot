@@ -75,6 +75,20 @@ def normalize_global_custom_words(configured_words: object) -> List[str]:
     ]
 
 
+def parse_request_custom_words(custom_words: Optional[str]) -> Optional[List[str]]:
+    """
+    将单次请求提交的识别词文本拆分为规则列表。
+
+    仅含空白的文本按未填写处理，避免空规则覆盖订阅快照或全局识别词。
+
+    :param custom_words: 按行分隔的识别词文本
+    :return: 保留原始顺序的规则列表；没有有效内容时返回 None
+    """
+    if not custom_words or not custom_words.strip():
+        return None
+    return custom_words.splitlines()
+
+
 def resolve_custom_words(
     custom_words: Optional[List[str]] = None,
     global_words: Optional[List[str]] = None,

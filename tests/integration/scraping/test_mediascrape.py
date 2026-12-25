@@ -1371,6 +1371,7 @@ def test_scrape_metadata_movie(mock_recognize, mock_handle_movie, event_context)
         parent=None,
         overwrite=False,
         recursive=True,
+        custom_words=None,
     )
 
 
@@ -1396,6 +1397,7 @@ def test_scrape_metadata_tv(mock_recognize, mock_handle_tv, event_context) -> No
         parent=None,
         overwrite=False,
         recursive=True,
+        custom_words=None,
     )
 
 
@@ -1428,6 +1430,43 @@ def test_tv_file_scraping_preserves_zero_episode(monkeypatch, tv_context, episod
     assert tv_context.media_chain._scrape_nfo_generic.call_args.kwargs["episode_number"] == episode
     tv_context.media_chain._scrape_images_generic.assert_called_once()
     assert tv_context.media_chain._scrape_images_generic.call_args.kwargs["episode_number"] == episode
+
+
+@pytest.mark.parametrize("custom_words,expected", [
+    (["第 <> 期上 >> EP*2-1", "第 <> 期下 >> EP*2"], [5, 6]), (None, [3, 3]),
+])
+@pytest.mark.parametrize("level", ["show", "season"])
+def test_tv_directory_scraping_applies_custom_words_to_every_episode(
+    monkeypatch, tv_context, level, custom_words, expected,
+) -> None:
+    """
+    剧集根目录与季目录递归时，每个单集都使用本次识别词解析集号。
+    """
+    def item(path: str, kind: str) -> FileItem:
+        """
+        构造本地目录或视频文件项。
+        """
+        return FileItem(path=path, name=Path(path).name, type=kind, storage="local")
+
+    show, season = item("/tv/花儿与少年", "dir"), item("/tv/花儿与少年/Season 7", "dir")
+    episodes = [item(f"{season.path}/花儿与少年.S07.第3期{part}.mkv", "file") for part in ("上", "下")]
+    children = {show.path: [season], season.path: episodes}
+    tv_context.media_chain.storagechain.list_files.side_effect = lambda fileitem: children.get(fileitem.path, [])
+    mediainfo = MediaInfo(type=MediaType.TV, media_source=MediaSource.TMDB, media_id="12345", tmdb_id=12345)
+    recognize = MagicMock(return_value=MediaInfo(type=MediaType.TV, tmdb_id=12345))
+    monkeypatch.setattr("app.chain.scraping.MediaChain", lambda: SimpleNamespace(recognize_media=recognize))
+
+    success, message = tv_context.media_chain.scrape_metadata(
+        fileitem=show if level == "show" else season, mediainfo=mediainfo, overwrite=True,
+        **({"custom_words": custom_words} if custom_words else {}),
+    )
+
+    assert success, message
+    assert [
+        call.kwargs["episode_number"]
+        for call in tv_context.media_chain._scrape_nfo_generic.call_args_list
+        if call.kwargs["item_type"] == ScrapingTarget.EPISODE
+    ] == expected
 
 
 @patch("app.chain.scraping.ScrapingChain._handle_movie_scraping")

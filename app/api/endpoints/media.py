@@ -41,6 +41,7 @@ from app.domain.context import Context, MediaInfo, MusicInfo
 from app.domain.media import is_music_media_source, normalize_music_type, parse_media_source_selection
 from app.domain.meta.metabase import MetaBase
 from app.domain.meta.metamusic import MetaMusic
+from app.domain.meta.words import parse_request_custom_words
 from app.domain.metainfo import MetaInfo, MetaInfoPath
 from app.runtime.features import media_enabled, music_enabled
 from app.schemas.category import CategoryConfig as _SchemaCategoryConfig
@@ -300,7 +301,7 @@ def _build_recognize_metainfo(
     """
     构造标题识别元数据，并兼容第三方客户端传入媒体文件路径。
     """
-    custom_word_list = custom_words.split("\n") if custom_words else None
+    custom_word_list = parse_request_custom_words(custom_words)
     normalized_title = title.replace("\\", "/")
     title_path = Path(normalized_title)
     if (
@@ -539,6 +540,7 @@ def _scrape_impl(
     type_name: Optional[MediaType] = None,
     music_type: Optional[str] = None,
     episode_group: Optional[str] = None,
+    custom_words: Optional[str] = None,
 ) -> Any:
     """
     刮削媒体信息，可按请求指定媒体数据源及其原生ID
@@ -550,6 +552,7 @@ def _scrape_impl(
     :param type_name: 媒体类型
     :param music_type: 音乐实体类型，支持 recording 和 album
     :param episode_group: TMDB 电视剧剧集组
+    :param custom_words: 本次影视刮削使用的识别词，每行一条；空白沿用全局规则
     """
     if not fileitem or not fileitem.path:
         return _SchemaResponse(success=False, message="刮削路径无效")
@@ -600,8 +603,10 @@ def _scrape_impl(
     chain = MediaChain()
     meta_info: Optional[MetaBase]
     media_info: Optional[Union[MediaInfo, MusicInfo]]
+    request_words = parse_request_custom_words(custom_words)
+    words_kwargs: dict[str, Any] = {"custom_words": request_words} if request_words else {}
     if normalized_media_id:
-        meta_info = MetaInfoPath(Path(fileitem.path))
+        meta_info = MetaInfoPath(Path(fileitem.path), **words_kwargs)
         media_info = chain.recognize_media(
             meta=meta_info,
             mtype=type_name,
@@ -618,6 +623,7 @@ def _scrape_impl(
             media_source=media_source,
             episode_group=episode_group,
             obtain_images=True,
+            **words_kwargs,
         )
         meta_info = context.meta_info if context else None
         media_info = context.media_info if context else None
@@ -635,6 +641,7 @@ def _scrape_impl(
         meta=meta_info,
         mediainfo=media_info,
         overwrite=True,
+        **words_kwargs,
     )
     return _SchemaResponse(success=success, message=message)
 
@@ -650,6 +657,10 @@ def scrape(
     episode_group: Annotated[
         Optional[str],
         Query(description="TMDB 剧集组编号，用于按指定季集顺序识别电视剧"),
+    ] = None,
+    custom_words: Annotated[
+        Optional[str],
+        Query(description="本次影视刮削使用的自定义识别词，每行一条；覆盖全局规则，可用 @global 引入，不会保存到系统配置"),
     ] = None,
     _: object = Depends(require_web_operation("media.scrape")),
 ) -> Any:
@@ -667,6 +678,7 @@ def scrape(
         type_name,
         music_type,
         episode_group,
+        custom_words,
     )
 
 

@@ -5,6 +5,7 @@
 from typing import Any, Optional
 
 from app.application.history import ManualTransferHistory
+from app.domain.meta.words import parse_request_custom_words
 from app.schemas.transfer import ManualTransferItem
 
 _EPISODE_RULE_ATTRS = ("episode_format", "episode_detail", "episode_offset", "episode_part")
@@ -55,6 +56,8 @@ def restore_manual_transfer_history_metadata(
 ) -> None:
     """
     使用单条历史还原媒体身份及合并集范围，保留未提供字段的用户输入。
+
+    本次填写识别词时只复用媒体身份：历史中的季集和集数规则来自旧识别结果，继续还原会覆盖识别词算出的集号。
     """
     history_type = getattr(history, "type", None)
     transer_item.type_name = history_type if history_type else transer_item.type_name
@@ -67,12 +70,14 @@ def restore_manual_transfer_history_metadata(
     transer_item.music_type = (
         getattr(history, "music_type", None) or transer_item.music_type
     )
-    season = _parse_history_season(getattr(history, "seasons", None))
-    if season is not None:
-        transer_item.season = season
     transer_item.episode_group = (
         getattr(history, "episode_group", None) or transer_item.episode_group
     )
+    if parse_request_custom_words(transer_item.custom_words):
+        return
+    season = _parse_history_season(getattr(history, "seasons", None))
+    if season is not None:
+        transer_item.season = season
     if any(getattr(history, attr, None) for attr in _EPISODE_RULE_ATTRS):
         for attr in _EPISODE_RULE_ATTRS:
             value = getattr(history, attr, None)

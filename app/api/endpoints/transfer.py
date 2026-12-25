@@ -43,6 +43,7 @@ from app.domain.context import MediaInfo, MusicInfo
 from app.domain.media import is_music_media_source
 from app.domain.meta.metabase import MetaBase
 from app.domain.meta.metamusic import MetaMusic
+from app.domain.meta.words import parse_request_custom_words
 from app.domain.metainfo import MetaInfo, MetaInfoPath
 from app.runtime.log import logger
 from app.runtime.stop import runtime_stop_state
@@ -682,7 +683,7 @@ def _build_preview_metainfo(
     :param media_source: 可选请求级识别数据源
     :return: 解析后的元数据对象及路径形式输入的源路径
     """
-    custom_word_list = custom_words.split("\n") if custom_words else None
+    custom_word_list = parse_request_custom_words(custom_words)
     has_path_sep = ("/" in title or "\\" in title) and "://" not in title
     normalized_title = title.replace("\\", "/")
     title_path = Path(normalized_title)
@@ -1414,11 +1415,13 @@ def _route_manual_transfer(
     return _merge_manual_transfer_submission_responses(results, target_path)
 
 
-def _manual_music_transfer_options(item: ManualTransferItem) -> dict[str, Any]:
+def _manual_transfer_extra_options(item: ManualTransferItem) -> dict[str, Any]:
     """
-    仅传递显式启用的音乐选项，兼容未使用新能力的旧整理调用。
+    仅传递显式启用的识别词与音乐选项，兼容未使用新能力的旧整理调用。
     """
     options: dict[str, Any] = {}
+    if item.custom_words:
+        options["custom_words"] = item.custom_words
     if item.musicbrainz_release_id is not None:
         options["musicbrainz_release_id"] = item.musicbrainz_release_id
     if item.music_track_match != "strict":
@@ -1534,7 +1537,7 @@ def _execute_manual_transfer(
         selected_music_fileitems, transer_item.music_type,
     )
 
-    release_kwargs = _manual_music_transfer_options(transer_item)
+    extra_kwargs = _manual_transfer_extra_options(transer_item)
 
     # 前端显式传入文件列表时，按选中的文件逐个处理，避免将目录整体展开。
     if explicit_selected_files:
@@ -1553,7 +1556,7 @@ def _execute_manual_transfer(
                 music_release_regions=transer_item.music_release_regions,
                 music_release_scripts=transer_item.music_release_scripts,
                 music_cue_enable=transer_item.music_cue_enable,
-                **release_kwargs,
+                **extra_kwargs,
                 mtype=mtype,
                 season=transer_item.season,
                 episode_group=transer_item.episode_group,
@@ -1651,7 +1654,7 @@ def _execute_manual_transfer(
         music_release_regions=transer_item.music_release_regions,
         music_release_scripts=transer_item.music_release_scripts,
         music_cue_enable=transer_item.music_cue_enable,
-        **release_kwargs,
+        **extra_kwargs,
         mtype=mtype,
         season=transer_item.season,
         episode_group=transer_item.episode_group,

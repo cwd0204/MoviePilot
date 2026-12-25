@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.api.dependencies.auth import get_current_active_user
 from app.api.endpoints import media as media_endpoint
 from app.api.endpoints.media import recognize_file, scrape
+from app.chain.media.path import MediaPathOwner
 from app.domain.context import Context, MediaInfo, MusicInfo
 from app.domain.meta.metabase import MetaBase
 from app.domain.meta.metamusic import MetaMusic
@@ -98,6 +99,37 @@ def test_scrape_keeps_automatic_recognition_compatible() -> None:
         mediainfo=media_info,
         overwrite=True,
     )
+
+
+@pytest.mark.parametrize("media_id", ["123456", None])
+@pytest.mark.parametrize("custom_words,expected", [("第 <> 期下 >> EP*2", 6), (" \n", 3), (None, 3)])
+def test_scrape_applies_request_custom_words(media_id, custom_words, expected) -> None:
+    """
+    指定媒体与自动识别都按本次识别词解析集号，并传给目录内单集；空白输入沿用全局规则。
+    """
+    fileitem = FileItem(storage="alist", path="/tv/花儿与少年/花儿与少年.S07.第3期下.mkv", type="file")
+    media_info = MediaInfo(title="花儿与少年", type=MediaType.TV)
+    chain = MediaPathOwner.__new__(MediaPathOwner)
+    recognize = Mock(return_value=media_info)
+    for name in ("recognize_media", "_recognize_with_fallback_by_meta"):
+        setattr(chain, name, recognize)
+    chain.obtain_images = Mock()
+    chain._is_music_path_request = Mock(return_value=False)
+    scraping_chain = Mock()
+    scraping_chain.scrape_metadata.return_value = (True, "刮削完成")
+
+    with patch("app.api.endpoints.media.MediaChain", return_value=chain) as mock_chain, \
+            patch("app.api.endpoints.media.ScrapingChain", return_value=scraping_chain):
+        mock_chain.is_audio_path.return_value = False
+        result = scrape(
+            fileitem=fileitem, storage="alist", media_source=MediaSource.TMDB, media_id=media_id,
+            custom_words=custom_words, _=Mock(),
+        )
+
+    assert result.success is True
+    scrape_kwargs = scraping_chain.scrape_metadata.call_args.kwargs
+    assert scrape_kwargs["meta"].begin_episode == expected
+    assert scrape_kwargs.get("custom_words", "absent") == (["第 <> 期下 >> EP*2"] if expected == 6 else "absent")
 
 
 def test_scrape_rejects_media_id_without_source() -> None:

@@ -1061,6 +1061,7 @@ class MediaPathOwner(_MediaOwnerBase):
         media_source: Optional[MediaSource] = None,
         episode_group: Optional[str] = None,
         obtain_images: bool = False,
+        custom_words: Optional[list[str]] = None,
     ) -> Optional[Context]:
         """
         根据文件路径识别媒体信息，影视与音乐统一入口
@@ -1069,6 +1070,7 @@ class MediaPathOwner(_MediaOwnerBase):
         :param media_source: 请求级识别数据源
         :param episode_group: 剧集组
         :param obtain_images: 是否补充图片
+        :param custom_words: 本次影视文件名解析使用的识别词，None 沿用全局规则
         :return: 识别上下文
         """
         request = _build_path_recognition_request(
@@ -1085,7 +1087,7 @@ class MediaPathOwner(_MediaOwnerBase):
                 media_source=request.media_source,
             )
             return _path_context(music_meta, music_info)
-        file_meta = MetaInfoPath(Path(request.path))
+        file_meta = MetaInfoPath(Path(request.path), custom_words=custom_words)
         mediainfo = self._recognize_with_fallback_by_meta(
             metainfo=file_meta,
             media_source=request.media_source,

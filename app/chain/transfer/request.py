@@ -4,7 +4,7 @@
 
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union, cast
 
 from app.application.formatting import FormatParser
 from app.application.history import (
@@ -115,6 +115,7 @@ class _TransferCandidatePlanner:
             fileitem: FileItem,
             sync_music_covers: bool = False,
             reported_incomplete: Optional[Callable[[Optional[str]], bool]] = None,
+            custom_words: Optional[List[str]] = None,
     ) -> None:
         """
         冻结候选规划依赖，避免请求阶段再读取可变配置。
@@ -122,6 +123,7 @@ class _TransferCandidatePlanner:
         :param sync_music_covers: 自动整理音乐封面，不扩展影视附加文件的同步范围
         :param reported_incomplete: 判断存储路径是否是下载器报告尚未下载完成的文件；候选收集已按它过滤，规划阶段
             另行补入的关联文件（整轨 CUE）同样要遵守。无需过滤时为 None
+        :param custom_words: 手动整理本次提交的识别词；为 None 时按下载历史取得订阅识别词
         """
         self._chain = chain
         self._meta = meta
@@ -137,10 +139,55 @@ class _TransferCandidatePlanner:
         self._sync_music_covers = sync_extra_files or sync_music_covers
         self._fileitem = fileitem
         self._reported_incomplete = reported_incomplete
+        self._custom_words = custom_words
         # 本次规划因依赖的文件（整轨 CUE）尚未下载完成而延期的整理项，见 ``deferred_items``。
         self._deferred: List[FileItem] = []
         # 自动类型请求在候选收集后补充可靠的视频上下文，供目录封面和附属音轨判断。
         self._has_video_batch_source = False
+
+    def requires_replan(
+            self, fileitem: FileItem, media_source: Optional[MediaSource], media_id: Optional[str],
+    ) -> bool:
+        """
+        判断失败历史是否必须按本次输入重新规划，而不是重试按旧识别结果冻结的计划。
+
+        逐文件判断识别词是否参与解析：按标签或音乐下载历史取得元数据的音频，以及随主音轨归属的歌词和封面，
+        即使带有识别词也保留原计划和步骤证据；混合目录中的独立字幕仍按影视文件名解析。
+
+        :param fileitem: 失败历史对应的源文件
+        :param media_source: 本次显式指定的媒体数据源
+        :param media_id: 本次显式指定的数据源原生 ID
+        :return: 指定了媒体身份，或本次识别词会改变该文件的解析时返回 True
+        """
+        if media_source is not None or media_id is not None:
+            return True
+        if self._custom_words is None or not fileitem.path:
+            return False
+        file_path = Path(fileitem.path)
+        suffix = file_path.suffix.lower()
+        if suffix not in self._chain._audio_exts:
+            return self._batch_mtype != MediaType.MUSIC or suffix in self._chain._subtitle_exts
+        if not self._has_reliable_video_source():
+            return False
+        history = self._chain._resolve_download_history(
+            repository=self._chain.download_history_repository, file_path=file_path,
+            bluray_dir=False, download_hash=self._download_hash,
+        )
+        restored_meta, _ = self._chain._restore_music_download_context(
+            download_history=history, file_path=file_path, storage=fileitem.storage, batch_mtype=self._batch_mtype,
+        )
+        return restored_meta is None
+
+    def _resolve_custom_words(self, history: Optional[DownloadHistorySnapshot]) -> Optional[List[str]]:
+        """
+        取得文件名解析使用的识别词，本次提交的规则优先于下载历史快照。
+
+        :param history: 源文件对应的下载历史
+        :return: 识别词列表；均未提供时返回 None 并沿用全局规则
+        """
+        if self._custom_words is not None:
+            return self._custom_words
+        return cast(Optional[List[str]], self._chain._get_subscribe_custom_words(history))
 
     def _build_file_meta(
             self,
@@ -202,7 +249,7 @@ class _TransferCandidatePlanner:
             return history_meta, history_info
         if inherited:
             return deepcopy(inherited), history_info
-        return self._build_file_meta(fileitem, self._chain._get_subscribe_custom_words(history)), history_info
+        return self._build_file_meta(fileitem, self._resolve_custom_words(history)), history_info
 
     def _has_reliable_video_source(self) -> bool:
         """
@@ -306,7 +353,7 @@ class _TransferCandidatePlanner:
         )
         return self._build_file_meta(
             main_fileitem,
-            custom_word_list=self._chain._get_subscribe_custom_words(main_download_history),
+            custom_word_list=self._resolve_custom_words(main_download_history),
         )
 
     def _append_item(
@@ -703,12 +750,10 @@ class _TransferCandidatePlanner:
                 bluray_dir=main_bluray_dir,
                 download_hash=self._download_hash,
             )
-            subscribe_custom_words = self._chain._get_subscribe_custom_words(
-                main_download_history
-            )
+            custom_words = self._resolve_custom_words(main_download_history)
             main_meta = self._build_file_meta(
                 main_item,
-                custom_word_list=subscribe_custom_words,
+                custom_word_list=custom_words,
             )
             if not main_meta:
                 continue
@@ -750,7 +795,7 @@ class _TransferCandidatePlanner:
 
                 extra_meta = _get_cached_extra_meta(
                     Path(extra_item.path or ""),
-                    subscribe_custom_words,
+                    custom_words,
                 )
                 if extra_meta is None or not self._chain._is_same_media_meta(main_meta, extra_meta):
                     continue

@@ -16,6 +16,7 @@ from app.api.endpoints.transfer import (
     query_manual_transfer_history,
 )
 from app.application.history import (
+    DownloadHistorySnapshot,
     TransferHistoryLookupService,
     TransferHistoryWrite,
 )
@@ -29,10 +30,12 @@ from app.application.history.retry import (
 from app.application.storage import StorageSnapshot
 from app.application.transfer.workflow import TransferPlanningInput
 from app.chain.transfer.facade import TransferChain
+from app.chain.transfer.request import _TransferCandidatePlanner
 from app.db.adapters.history.transfer import TransactionalTransferHistoryRepository
 from app.db.adapters.transfer.admission import TransactionalTransferAdmissionRepository
 from app.db.models.transferpending import TransferPending
 from app.db.session import SessionFactory, async_session_scope
+from app.domain.metainfo import MetaInfoPath
 from app.runtime.config import settings
 from app.schemas.system import StorageConf
 from app.schemas.transfer import ManualTransferItem, TransferInfo
@@ -1363,3 +1366,217 @@ def test_failed_history_retry_does_not_clean_refused_target(monkeypatch, failure
 
     cleanup = captured["cleanup_dest_fileitem"]
     assert (cleanup.path if cleanup else None) == (existing.path if cleans else None)
+
+
+_VARIETY_EPISODE_RULES = "第 <> 期上 >> EP*2-1\n第 <> 期下 >> EP*2"
+
+
+def _capture_manual_plans(monkeypatch, fileitem, history=None, snapshot_words=None):
+    """
+    使用真实候选规划和文件名解析，仅在实际搬移文件之前截取整理任务。
+
+    :param monkeypatch: 当前用例的补丁管理器
+    :param fileitem: 待整理的源文件
+    :param history: 可选的既有整理历史
+    :param snapshot_words: 可选的下载历史识别词快照
+    :return: 整理链、已规划任务与历史清理动作
+    """
+    chain = make_transfer_chain()
+    deleted: list[Any] = []
+    tasks: list[Any] = []
+    _patch_transfer_planning(monkeypatch, chain, fileitem, history, [], deleted)
+
+    def capture(task, callback=None):
+        """
+        保留进入整理阶段的完整任务，供核对解析集号和持久规划快照。
+        """
+        tasks.append(task)
+        return True, ""
+
+    monkeypatch.setattr(chain, "_TransferChain__handle_transfer", capture)
+    # 规划支撑默认使用固定集号的替身，这里恢复真实文件名解析。
+    monkeypatch.setattr("app.chain.transfer.request.MetaInfoPath", MetaInfoPath)
+    if snapshot_words is not None:
+        snapshot = DownloadHistorySnapshot(
+            id=1, path=fileitem.path, type=MediaType.TV.value, title="花儿与少年", custom_words=snapshot_words,
+        )
+        monkeypatch.setattr(chain, "_resolve_download_history", lambda **_kwargs: snapshot)
+    return chain, tasks, deleted
+
+
+@pytest.mark.parametrize("preview", [False, True])
+@pytest.mark.parametrize("snapshot_words", [None, "第 <> 期下 >> EP+100"])
+@pytest.mark.parametrize("custom_words,expected", [
+    (_VARIETY_EPISODE_RULES, 6), (None, None), ("", None), ("  \n ", None),
+])
+def test_manual_custom_words_apply_only_to_this_request(monkeypatch, preview, snapshot_words, custom_words, expected):
+    """
+    本次识别词优先于下载快照，预览与执行一致；未填写或仅有空白时沿用原有来源。
+    """
+    fileitem = make_fileitem("/downloads/花儿与少年 第7季/花儿与少年.S07.第3期下.2160p.mkv")
+    chain, tasks, _deleted = _capture_manual_plans(monkeypatch, fileitem, snapshot_words=snapshot_words)
+
+    state, _message = chain.manual_transfer(fileitem=fileitem, preview=preview, custom_words=custom_words)
+
+    assert state is True
+    assert [task.meta.begin_episode for task in tasks] == [expected or (103 if snapshot_words else 3)]
+
+
+def test_manual_custom_words_survive_accepted_replay(monkeypatch):
+    """
+    后台任务恢复时使用已保存的解析结果，不需要再次提供识别词。
+    """
+    fileitem = make_fileitem("/downloads/花儿与少年 第7季/花儿与少年.S07.第3期上.2160p.mkv")
+    chain, tasks, _deleted = _capture_manual_plans(monkeypatch, fileitem)
+
+    chain.manual_transfer(fileitem=fileitem, custom_words=_VARIETY_EPISODE_RULES)
+
+    planning = tasks[0].planning_input
+    restored = chain._TransferChain__restore_meta_snapshot(planning.meta, planning.options["_meta_kind"])
+    assert (restored.begin_season, restored.begin_episode) == (7, 5)
+
+
+@pytest.mark.parametrize("custom_words,replans", [(_VARIETY_EPISODE_RULES, True), ("  ", False), (None, False)])
+def test_manual_custom_words_replan_failed_durable_history(monkeypatch, custom_words, replans):
+    """
+    失败历史带有本次识别词时必须重新规划，不能沿用旧集号的计划，也不能删除先占用旧集号的媒体文件。
+    """
+    fileitem = make_fileitem("/downloads/花儿与少年 第7季/花儿与少年.S07.第3期下.2160p.mkv")
+    history = TransferHistorySnapshot(
+        id=13, transfer_task_id="transfer-task-13", transfer_settlement_revision=2, status=False, mode="copy",
+        failure_stage="overwrite", errmsg="媒体库存在同名文件，当前覆盖模式为不覆盖",
+        dest_fileitem=make_fileitem("/library/花儿与少年/Season 7/花儿与少年 - S07E03.mkv").model_dump(),
+        src=fileitem.path, src_storage=fileitem.storage,
+    )
+    chain, tasks, deleted = _capture_manual_plans(monkeypatch, fileitem, history=history)
+    retried: list[int] = []
+    monkeypatch.setattr(chain, "_request_durable_transfer_retry",
+                        lambda item, **_kwargs: retried.append(item.id) or (True, "已请求重试"))
+    monkeypatch.setattr(chain, "_delete_manual_transfer_history",
+                        lambda history, transfer_history_oper, *, storage_snapshot=None: deleted.append(
+                            (history.id, history.dest_fileitem)) or (True, ""))
+
+    chain.manual_transfer(fileitem=fileitem, custom_words=custom_words)
+
+    assert retried == ([] if replans else [13])
+    assert deleted == ([(13, None)] if replans else [])
+    assert [task.meta.begin_episode for task in tasks] == ([6] if replans else [])
+
+
+@pytest.mark.parametrize("mtype", [None, MediaType.MUSIC])
+def test_manual_custom_words_keep_failed_music_retry(monkeypatch, mtype):
+    """
+    识别词不参与音频解析，失败的音乐任务仍按原计划重试并保留步骤证据。
+    """
+    fileitem = make_fileitem("/downloads/Album/01 Track.flac")
+    history = TransferHistorySnapshot(
+        id=14, transfer_task_id="transfer-task-14", transfer_settlement_revision=2, status=False, mode="copy",
+        failure_stage="transfer", errmsg="写入中断", src=fileitem.path, src_storage=fileitem.storage,
+    )
+    chain, tasks, deleted = _capture_manual_plans(monkeypatch, fileitem, history=history)
+    retried: list[int] = []
+    monkeypatch.setattr(chain, "_request_durable_transfer_retry",
+                        lambda item, **_kwargs: retried.append(item.id) or (True, "已请求重试"))
+
+    chain.manual_transfer(fileitem=fileitem, mtype=mtype, custom_words=_VARIETY_EPISODE_RULES)
+
+    assert (retried, tasks, deleted) == ([14], [], [])
+
+
+@pytest.mark.parametrize("name,batch_mtype,has_video,music_history,expected", [
+    ("Show.S01E03.srt", MediaType.MUSIC, False, False, True),
+    ("track.lrc", MediaType.MUSIC, False, False, False),
+    ("track.flac", MediaType.MUSIC, False, True, False),
+    ("commentary.flac", None, True, False, True),
+    ("track.flac", None, True, True, False),
+    ("Show.S01E03.mkv", None, True, False, True),
+])
+def test_custom_words_replan_follows_actual_metadata_source(
+    monkeypatch, name, batch_mtype, has_video, music_history, expected,
+):
+    """
+    混合目录逐文件判断：只有确实按影视文件名解析的失败任务才因识别词重新规划。
+    """
+    chain = make_transfer_chain()
+    fileitem = make_fileitem(f"/downloads/mixed/{name}")
+    history = DownloadHistorySnapshot(
+        id=1, path="/downloads/mixed", type=MediaType.MUSIC.value if music_history else MediaType.TV.value, title="Mixed",
+        torrent_name="Artist - Album 2026 FLAC" if music_history else "Show S01",
+    )
+    monkeypatch.setattr(chain, "_resolve_download_history", lambda **_kwargs: history)
+    planner = _TransferCandidatePlanner(
+        chain, meta=None, season=None, formater=None, batch_mtype=batch_mtype, mediainfo=None, continue_callback=None,
+        has_episode_format_template=False, transfer_exclude_words=None, download_hash=None, sync_extra_files=False,
+        fileitem=fileitem, custom_words=["E03 => E06"],
+    )
+    planner._has_video_batch_source = has_video
+
+    assert planner.requires_replan(fileitem, None, None) is expected
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("custom_words", [None, "E01 => E02"])
+def test_manual_transfer_endpoint_passes_custom_words(monkeypatch, batch, custom_words):
+    """
+    目录与多选请求都传递本次识别词，未填写时不向旧整理入口增加参数。
+    """
+    source = make_fileitem("/downloads/Test.Show.S01E01.mkv")
+    captured = []
+
+    class _FakeTransferChain:
+        """
+        在整理 API 与链调用边界记录请求参数。
+        """
+
+        def manual_transfer(self, **kwargs):
+            """
+            保存整理参数并返回成功。
+            """
+            captured.append(kwargs)
+            return True, ""
+
+    monkeypatch.setattr("app.api.endpoints.transfer.TransferChain", _FakeTransferChain)
+    item = ManualTransferItem(**({"fileitems": [source]} if batch else {"fileitem": source}), custom_words=custom_words)
+    response = manual_transfer_endpoint(
+        transer_item=item, background=False, history_query=SimpleNamespace(get=lambda _id: None), _="token",
+    )
+
+    assert response.success is True
+    assert [call.get("custom_words", "absent") for call in captured] == [custom_words or "absent"]
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("custom_words,season,episode", [("E01 => E02", None, None), (" ", 1, "01"), (None, 1, "01")])
+def test_history_identity_does_not_override_request_custom_words(monkeypatch, batch, custom_words, season, episode):
+    """
+    复用历史识别信息时，本次识别词只沿用作品身份，不能被旧结果中的季集覆盖。
+    """
+    source = make_fileitem("/downloads/Test.Show.S01E01.mkv")
+    history = SimpleNamespace(
+        id=7, status=False, mode="copy", src_fileitem=source.model_dump(), dest_fileitem=None, src=source.path,
+        src_storage="local", dest=None, dest_storage=None, type=MediaType.TV.value, media_source=MediaSource.TMDB,
+        media_id="12345", music_type=None, seasons="S01", episodes="E01", episode_group="group-1",
+        downloader=None, download_hash=None,
+    )
+    captured = []
+
+    class _FakeTransferChain:
+        """
+        在整理 API 与链调用边界记录还原后的请求参数。
+        """
+
+        def manual_transfer(self, **kwargs):
+            """
+            保存整理参数并返回成功。
+            """
+            captured.append(kwargs)
+            return True, ""
+
+    monkeypatch.setattr("app.api.endpoints.transfer.TransferChain", _FakeTransferChain)
+    item = ManualTransferItem(**({"logids": [7]} if batch else {"logid": 7}), from_history=True, custom_words=custom_words)
+    manual_transfer_endpoint(
+        transer_item=item, background=False, history_query=SimpleNamespace(get=lambda _id: history), _="token",
+    )
+
+    assert [(call["media_id"], call["episode_group"], call["season"]) for call in captured] == [("12345", "group-1", season)]
+    assert [getattr(call["epformat"], "detail", None) for call in captured] == [episode]

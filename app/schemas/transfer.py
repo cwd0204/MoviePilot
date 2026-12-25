@@ -416,6 +416,11 @@ class ManualTransferItem(OptionalMediaIdentityMixin, BaseModel):
     episode_detail: Optional[str] = Field(default=None, description="指定集数")
     episode_part: Optional[str] = Field(default=None, description="指定PART")
     episode_offset: Optional[str] = Field(default=None, description="集数偏移")
+    custom_words: Optional[str] = Field(
+        default=None,
+        description="本次手动整理使用的自定义识别词，每行一条；填写后优先于下载时保存的识别词并覆盖全局规则，"
+                    "可用 @global 引入全局规则，不会保存到系统配置",
+    )
     min_filesize: Optional[int] = Field(default=0, description="最低文件大小阈值，单位为 MiB；0 不限制，启用时仅保留严格大于阈值的文件")
     scrape: Optional[bool] = Field(
         default=None,
